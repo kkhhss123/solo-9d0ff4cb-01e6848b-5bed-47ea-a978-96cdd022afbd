@@ -22,7 +22,9 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections import deque
 from dataclasses import dataclass, field
+from uuid import uuid4
 
 import httpx
 from fastapi import FastAPI, Request
@@ -67,10 +69,12 @@ class FullRepresentation(Exception):
     validates and stores it under the response's current ETag.
     """
 
-    def __init__(self, etag: str, body: bytes):
+    def __init__(self, etag: str, body: bytes, ledger_id: str | None = None):
         super().__init__("origin returned full representation")
         self.etag = etag
         self.body = body
+        # Id of the UsageLedger entry booked for this complete 200 reply.
+        self.ledger_id = ledger_id
 
 
 # ---------------------------------------------------------------------------
@@ -269,12 +273,20 @@ class ProxyCache:
         """Return (future, cached_result, is_owner).
 
         The owner must perform the fetch and call ``inflight_finish``;
-        waiters simply await the owner's future.
+        waiters simply await the owner's future. A waiter that arrives just
+        after the owner finished (the in-flight key is already gone) still
+        reuses the owner's persisted result payload instead of starting a new
+        upstream fetch.
         """
         async with self._inflight_lock:
             fut = self._inflight.get(key)
             if fut is not None:
                 return fut, self._inflight_results.get(key), False
+            completed = self._inflight_results.get(key)
+            if completed is not None:
+                done = asyncio.get_running_loop().create_future()
+                done.set_result(None)
+                return done, completed, False
             fut = asyncio.get_running_loop().create_future()
             self._inflight[key] = fut
             return fut, None, True
@@ -318,7 +330,179 @@ class ProxyCache:
         self._inflight_results.clear()
 
 
+# ---------------------------------------------------------------------------
+# Whole-package (200 answer to a single Range GET) usage ledger
+# ---------------------------------------------------------------------------
+
+def union_length(intervals: list[tuple[int, int]]) -> int:
+    """Total distinct bytes covered by the inclusive [start, end] intervals."""
+    if not intervals:
+        return 0
+    ordered = sorted(intervals)
+    total = 0
+    cur_start, cur_end = ordered[0]
+    for start, end in ordered[1:]:
+        if start > cur_end + 1:
+            total += cur_end - cur_start + 1
+            cur_start, cur_end = start, end
+        else:
+            cur_end = max(cur_end, end)
+    total += cur_end - cur_start + 1
+    return total
+
+
+@dataclass
+class LedgerEntry:
+    """One whole-package origin fetch triggered by a single Range GET.
+
+    Lifecycle: ``reserved`` when the upstream GET is launched (so operators
+    can see in-flight traffic), ``received`` once a complete validated 200
+    body has arrived, then ``settled`` after every attached reader finishes.
+    A fetch that errors or does not return a complete 200 is abandoned and
+    never billed.  Used bytes are the union of the response intervals
+    actually answered from this package (overlaps across waiters count once).
+    """
+
+    id: str
+    path: str
+    trigger_range: str  # the single Range header that triggered the fetch
+    reserved_at: float
+    etag: str | None = None
+    size: int | None = None  # bytes received once the 200 is complete
+    state: str = "reserved"  # reserved | received | settled | abandoned
+    finished_readers: list[str] = field(default_factory=list)
+    # reader id -> inclusive [start, end] answered for that reader (if chosen)
+    usages: dict[str, tuple[int, int]] = field(default_factory=dict)
+    pending_readers: int = 0
+    settled_at: float | None = None
+
+    @property
+    def used_bytes(self) -> int:
+        return union_length(list(self.usages.values()))
+
+    def public(self) -> dict:
+        size = self.size or 0
+        out = {
+            "id": self.id,
+            "path": self.path,
+            "state": self.state,
+            "etag": self.etag,
+            "trigger_range": self.trigger_range,
+            "reserved_at": round(self.reserved_at, 3),
+            "pending_readers": self.pending_readers,
+            "received_bytes": size,
+            "used_bytes": self.used_bytes,
+            "unused_bytes": size - self.used_bytes,
+            "usage_intervals": [[s, e] for s, e in sorted(self.usages.values())],
+        }
+        if self.settled_at is not None:
+            out["settled_at"] = round(self.settled_at, 3)
+        return out
+
+
+class UsageLedger:
+    """In-memory accounting of whole-package origin 200s.
+
+    * A candidate entry is *reserved* when the Range-triggered upstream GET is
+      launched. It is *received* (and billed) only when the reply is a
+      complete, validated 200 whole representation; otherwise it is abandoned.
+    * Every reader sharing a coalesced fill attaches to the same entry; only
+      the package actually chosen to answer a reader receives its response
+      interval.  Only successful 206 GET bodies count as usage.
+    * Entries stay in ``pending`` until all attached readers finish; then the
+      received/used/unused bytes are settled into the per-path history, which
+      keeps the most recent ``SETTLED_HISTORY`` entries per archive path.
+    """
+
+    def __init__(self, history_size: int = 20) -> None:
+        self._history_size = history_size
+        self._lock = asyncio.Lock()
+        self._entries: dict[str, LedgerEntry] = {}
+        self._pending: dict[str, LedgerEntry] = {}
+        self._settled: dict[str, "deque[LedgerEntry]"] = {}
+        self._seq = 0
+
+    async def reserve(self, path: str, trigger_range: str) -> str:
+        """Create a reserved entry when the upstream whole-fetch starts."""
+        async with self._lock:
+            self._seq += 1
+            entry_id = f"fp-{self._seq:08d}"
+            entry = LedgerEntry(
+                id=entry_id, path=path, trigger_range=trigger_range,
+                reserved_at=time.time())
+            self._entries[entry_id] = entry
+            self._pending[entry_id] = entry
+            return entry_id
+
+    async def complete(self, entry_id: str, etag: str, size: int) -> None:
+        """Fill in a reserved entry once a complete validated 200 arrives."""
+        async with self._lock:
+            entry = self._entries[entry_id]
+            entry.etag, entry.size, entry.state = etag, size, "received"
+
+    async def abandon(self, entry_id: str) -> None:
+        """Drop a reserved fetch that did not yield a complete 200."""
+        async with self._lock:
+            entry = self._entries.get(entry_id)
+            if entry is None or entry.state != "reserved":
+                return
+            entry.state = "abandoned"
+            self._pending.pop(entry_id, None)
+
+    async def attach(self, entry_id: str, reader_id: str) -> None:
+        """Register a reader that received this package (owner or waiter)."""
+        async with self._lock:
+            entry = self._entries[entry_id]
+            if reader_id in entry.finished_readers:
+                return
+            entry.pending_readers += 1
+            if entry_id not in self._pending and entry.state != "settled":
+                self._pending[entry_id] = entry
+            entry.settled_at = None
+
+    async def report(self, entry_id: str, reader_id: str,
+                     response_interval: tuple[int, int] | None) -> None:
+        """Mark a reader finished; record its interval only when chosen.
+
+        ``response_interval`` is the inclusive [start, end] of a successful
+        206 GET body answered from this exact package; ``None`` means the
+        reader received the package but answered from another one / failed.
+        Reserved/abandoned entries are ignored as they never became billable.
+        """
+        async with self._lock:
+            entry = self._entries[entry_id]
+            if entry.state not in ("received", "settled"):
+                return
+            if reader_id in entry.finished_readers:
+                return
+            entry.finished_readers.append(reader_id)
+            entry.pending_readers = max(0, entry.pending_readers - 1)
+            if response_interval is not None:
+                entry.usages[reader_id] = response_interval
+            if entry.pending_readers == 0 and entry.state == "received":
+                entry.state = "settled"
+                entry.settled_at = time.time()
+                self._pending.pop(entry_id, None)
+                history = self._settled.setdefault(entry.path, deque())
+                history.append(entry)
+                while len(history) > self._history_size:
+                    history.popleft()
+
+    async def query(self, path: str) -> dict:
+        async with self._lock:
+            pending = [e.public() for e in self._pending.values()
+                       if e.path == path]
+            pending.sort(key=lambda e: e["reserved_at"])
+            settled = [e.public() for e in self._settled.get(path, deque())]
+        return {
+            "path": path,
+            "pending": pending,
+            "settled": list(reversed(settled)),  # most recent first
+        }
+
+
 CACHE = ProxyCache()
+LEDGER = UsageLedger(history_size=20)
 CLIENT: httpx.AsyncClient | None = None
 
 
@@ -360,8 +544,14 @@ async def fetch_metadata(path: str) -> tuple[str, int, str]:
 
 
 async def fetch_range(path: str, etag: str, size: int,
-                      start: int, end: int) -> bytes:
-    """Fetch one exact sub-range upstream and validate every byte of the reply."""
+                      start: int, end: int,
+                      ledger_id: str) -> bytes:
+    """Fetch one exact sub-range upstream and validate every byte of the reply.
+
+    ``ledger_id`` is a reserved whole-package ledger entry for this Range GET.
+    It is completed only when the origin answers with a complete, validated
+    200 whole representation; every other outcome abandons the reservation.
+    """
     assert CLIENT is not None
     url = f"{UPSTREAM_BASE}{path}"
     headers = {
@@ -371,24 +561,34 @@ async def fetch_range(path: str, etag: str, size: int,
     try:
         resp = await CLIENT.get(url, headers=headers)
     except httpx.TimeoutException as exc:
+        await LEDGER.abandon(ledger_id)
         raise UpstreamError(504, f"origin range fetch timed out: {exc}", 1)
     except httpx.HTTPError as exc:
+        await LEDGER.abandon(ledger_id)
         raise UpstreamError(502, f"origin range fetch failed: {exc}", 1)
 
     if resp.status_code == 404:
+        await LEDGER.abandon(ledger_id)
         raise UpstreamError(404, "upstream file not found")
 
     got_etag = resp.headers.get("etag", "").strip()
     if resp.status_code == 200:
         # RFC 7233: If-Range mismatch -> the whole current representation.
         if not got_etag or got_etag.startswith(("W/", "w/")):
+            await LEDGER.abandon(ledger_id)
             raise UpstreamError(502, "origin 200 lacked a strong ETag", 1)
         cl = resp.headers.get("content-length")
         body = resp.content
         if cl is not None and cl.isdigit() and int(cl) != len(body):
+            await LEDGER.abandon(ledger_id)
             raise UpstreamError(
                 502, "origin 200 body length disagrees with Content-Length", 1)
-        raise FullRepresentation(got_etag, body)
+        # A complete, validated 200 whole reply triggered by this Range GET is
+        # billed as its own whole-package origin fetch.
+        await LEDGER.complete(ledger_id, got_etag, len(body))
+        raise FullRepresentation(got_etag, body, ledger_id=ledger_id)
+    # Not a whole-package 200: the reservation never becomes a billable entry.
+    await LEDGER.abandon(ledger_id)
     if got_etag != etag:
         # Representation changed underneath us with an unexpected status.
         raise VersionMismatch(etag, got_etag or None)
@@ -418,25 +618,39 @@ async def fetch_range(path: str, etag: str, size: int,
 
 
 async def ensure_segment(path: str, entry: VersionEntry,
-                         start: int, end: int) -> FullRepresentation | None:
+                         start: int, end: int,
+                         reader_id: str) -> FullRepresentation | None:
     """Fetch [start, end] for entry's ETag, coalescing identical in-flight work.
 
     Returns a ``FullRepresentation`` when the origin answered with a whole new
     representation (version changed); otherwise the bytes are stored into
-    *entry* and ``None`` is returned.
+    *entry* and ``None`` is returned.  The owner reserves a whole-package
+    ledger entry before the upstream GET (visible as pending while in
+    flight); both the owner and every coalesced waiter attach to that entry.
     """
     key = (path, entry.etag, start, end)
     existing_future, existing_result, is_owner = await CACHE.inflight_join(key)
     if not is_owner:
+        # Attach first so a reservation that completes while we wait never
+        # settles before this reader is registered.
+        if isinstance(existing_result, FullRepresentation) \
+                and existing_result.ledger_id is not None:
+            await LEDGER.attach(existing_result.ledger_id, reader_id)
         await existing_future  # exception propagates to waiters
+        if isinstance(existing_result, FullRepresentation) \
+                and existing_result.ledger_id is not None:
+            await LEDGER.attach(existing_result.ledger_id, reader_id)
         return existing_result
+    ledger_id = await LEDGER.reserve(path, f"bytes={start}-{end}")
     exc: BaseException | None = None
     full: FullRepresentation | None = None
     try:
         try:
-            data = await fetch_range(path, entry.etag, entry.size, start, end)
+            data = await fetch_range(
+                path, entry.etag, entry.size, start, end, ledger_id)
         except FullRepresentation as fr:
             full = fr
+            await LEDGER.attach(fr.ledger_id, reader_id)
         else:
             lock = await CACHE.path_lock(path)
             async with lock:
@@ -477,56 +691,82 @@ def error_response(exc: UpstreamError) -> JSONResponse:
 
 async def handle_ranged_get(path: str, range_header: str,
                             include_body: bool) -> Response:
+    # One reader = one client read. Every whole-package 200 this read receives
+    # (including coalesced waiters' shared packages and packages superseded by
+    # a newer one within the same read) is settled when the read finishes.
+    reader_id = f"r-{uuid4().hex[:12]}"
+    attached: list[str] = []
+    selected_id: str | None = None
+    response_interval: tuple[int, int] | None = None
+    answered_ok = False
     last_mismatch: VersionMismatch | None = None
 
-    for attempt in range(MAX_VERSION_RETRIES):
-        try:
-            etag, size, content_type = await fetch_metadata(path)
-        except UpstreamError as exc:
-            return error_response(exc)
+    async def settle() -> None:
+        # Settle after all reads of these packages are done; the client
+        # response is only produced afterwards. Only a successful 206 GET body
+        # counts as usage, attributed to the package actually chosen.
+        chosen = response_interval if (answered_ok and include_body) else None
+        for ledger_id in attached:
+            await LEDGER.report(
+                ledger_id, reader_id,
+                chosen if ledger_id == selected_id else None)
 
-        lock = await CACHE.path_lock(path)
-        async with lock:
-            entry = CACHE.create_or_touch(path, etag, size, content_type)
-            outcome, parsed = parse_range_result(range_header, size)
-            if outcome == "bad":
-                return JSONResponse(
-                    {"detail": "only a single syntactically valid byte range is supported"},
-                    status_code=400)
-            if outcome == "unsatisfiable":
-                return Response(
-                    status_code=416,
-                    headers={"Content-Range": f"bytes */{size}",
-                             "ETag": etag, "Accept-Ranges": "bytes"})
-            assert parsed is not None
-            start, end = parsed
-            missing = missing_intervals(entry.segments, start, end)
-            had_segments = bool(entry.segments)
-            cache_state = "HIT" if not missing else ("PARTIAL" if had_segments else "MISS")
-
-        if missing:
+    try:
+        for attempt in range(MAX_VERSION_RETRIES):
             try:
-                fills = await asyncio.gather(*[
-                    ensure_segment(path, entry, s, e) for s, e in missing
-                ])
-            except VersionMismatch as exc:
-                last_mismatch = exc
-                break  # retry with fresh metadata outside the per-file lock
+                etag, size, content_type = await fetch_metadata(path)
             except UpstreamError as exc:
                 return error_response(exc)
 
-            full_reprs = [f for f in fills if isinstance(f, FullRepresentation)]
-            if full_reprs:
-                # Origin replaced the representation during a fill. Adopt the
-                # newest whole representation, cache it, and answer from it.
-                fr = full_reprs[-1]
+            lock = await CACHE.path_lock(path)
+            async with lock:
+                entry = CACHE.create_or_touch(path, etag, size, content_type)
+                outcome, parsed = parse_range_result(range_header, size)
+                if outcome == "bad":
+                    return JSONResponse(
+                        {"detail": "only a single syntactically valid byte range is supported"},
+                        status_code=400)
+                if outcome == "unsatisfiable":
+                    return Response(
+                        status_code=416,
+                        headers={"Content-Range": f"bytes */{size}",
+                                 "ETag": etag, "Accept-Ranges": "bytes"})
+                assert parsed is not None
+                start, end = parsed
+                missing = missing_intervals(entry.segments, start, end)
+                had_segments = bool(entry.segments)
+                cache_state = "HIT" if not missing else ("PARTIAL" if had_segments else "MISS")
+
+            if missing:
                 try:
-                    new_entry = await store_full_representation(
-                        path, fr, content_type)
+                    fills = await asyncio.gather(*[
+                        ensure_segment(path, entry, s, e, reader_id)
+                        for s, e in missing
+                    ])
+                except VersionMismatch as exc:
+                    last_mismatch = exc
+                    break  # retry with fresh metadata outside the per-file lock
                 except UpstreamError as exc:
                     return error_response(exc)
-                if new_entry.etag != etag:
-                    last_mismatch = VersionMismatch(etag, new_entry.etag)
+
+                full_reprs = [f for f in fills if isinstance(f, FullRepresentation)]
+                for fr in full_reprs:
+                    if fr.ledger_id is not None and fr.ledger_id not in attached:
+                        attached.append(fr.ledger_id)
+                if full_reprs:
+                    # Origin replaced the representation during a fill. Adopt
+                    # the newest whole representation, cache it, and answer
+                    # from it. Every coalesced waiter runs this block, so each
+                    # one stores the shared whole package under its response
+                    # ETag (storing an already complete entry is idempotent).
+                    fr = full_reprs[-1]
+                    try:
+                        new_entry = await store_full_representation(
+                            path, fr, content_type)
+                    except UpstreamError as exc:
+                        return error_response(exc)
+                    if new_entry.etag != etag:
+                        last_mismatch = VersionMismatch(etag, new_entry.etag)
                     etag, size = new_entry.etag, new_entry.size
                     entry = new_entry
                     # Re-parse the requested range against the new size.
@@ -535,38 +775,62 @@ async def handle_ranged_get(path: str, range_header: str,
                         return error_response(UpstreamError(
                             503, "version changed and range no longer satisfiable; retry", 1))
                     start, end = parsed
-                    still = missing_intervals(entry.segments, start, end)
-                    if still:
-                        # Whole body was stored, so this should not happen.
-                        return error_response(UpstreamError(
-                            502, "new representation incomplete after full fetch", 1))
                     cache_state = "MISS"
+                    # The package actually chosen to answer this read.
+                    selected_id = fr.ledger_id
+                else:
+                    # A coalesced waiter may have joined an in-flight fill
+                    # whose owner already finished and stored the result
+                    # (possibly a whole representation under a newer ETag).
+                    # Only re-resolve when the origin version has moved on;
+                    # an unchanged version means the bytes were stored into
+                    # our own entry and the normal coverage check below runs.
+                    etag_now, size_now, ct_now = await fetch_metadata(path)
+                    content_type = ct_now
+                    if etag_now != etag:
+                        current = CACHE.get(path, etag_now)
+                        outcome_now, parsed_now = parse_range_result(
+                            range_header, size_now)
+                        if (current is not None and outcome_now == "ok"
+                                and parsed_now is not None
+                                and not missing_intervals(
+                                    current.segments, *parsed_now)):
+                            etag, size, entry = etag_now, size_now, current
+                            start, end = parsed_now
+                            cache_state = "HIT"
+                        else:
+                            last_mismatch = VersionMismatch(etag, etag_now)
+                            break  # retry against fresh metadata on the next loop
 
-        async with lock:
-            still_missing = missing_intervals(entry.segments, start, end)
-            if still_missing:
-                return error_response(UpstreamError(
-                    502, "range still incomplete after upstream fills", 1))
-            body = read_covered(entry.segments, start, end)
-            entry.last_access = time.time()
+            async with lock:
+                still_missing = missing_intervals(entry.segments, start, end)
+                if still_missing:
+                    return error_response(UpstreamError(
+                        502, "range still incomplete after upstream fills", 1))
+                body = read_covered(entry.segments, start, end)
+                entry.last_access = time.time()
 
-        headers = {
-            "ETag": etag,
-            "Accept-Ranges": "bytes",
-            "Content-Type": content_type,
-            "Content-Range": f"bytes {start}-{end}/{size}",
-            "Content-Length": str(end - start + 1),
-            "X-Cache": cache_state,
-        }
-        return Response(content=body if include_body else b"",
-                        status_code=206, headers=headers)
+            response_interval = (start, end)
+            answered_ok = True
+            headers = {
+                "ETag": etag,
+                "Accept-Ranges": "bytes",
+                "Content-Type": content_type,
+                "Content-Range": f"bytes {start}-{end}/{size}",
+                "Content-Length": str(end - start + 1),
+                "X-Cache": cache_state,
+            }
+            return Response(content=body if include_body else b"",
+                            status_code=206, headers=headers)
 
-    # Retries exhausted: representation kept changing.
-    return JSONResponse(
-        {"detail": "origin version changed while filling range; retry",
-         "wanted": last_mismatch.wanted if last_mismatch else None,
-         "got": last_mismatch.got if last_mismatch else None},
-        status_code=503, headers={"Retry-After": "1"})
+        # Retries exhausted: representation kept changing.
+        return JSONResponse(
+            {"detail": "origin version changed while filling range; retry",
+             "wanted": last_mismatch.wanted if last_mismatch else None,
+             "got": last_mismatch.got if last_mismatch else None},
+            status_code=503, headers={"Retry-After": "1"})
+    finally:
+        await settle()
 
 
 async def handle_full_get(path: str, include_body: bool) -> Response:
@@ -622,6 +886,17 @@ async def cache_snapshot():
 async def cache_clear():
     CACHE.clear()
     return {"cleared": True}
+
+
+@app.get("/__proxy/origin-usage")
+async def origin_usage(path: str):
+    """Whole-package (200 to a single Range GET) origin usage for one path.
+
+    Returns the entries still waiting for their readers to finish
+    (``pending``) and the 20 most recently settled entries, each with
+    received/used/unused bytes.
+    """
+    return await LEDGER.query(path)
 
 
 @app.api_route("/{path:path}", methods=["GET", "HEAD"])

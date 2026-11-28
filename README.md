@@ -63,6 +63,37 @@ docker compose up --build
 
 代理侧：`GET /__proxy/cache` 查看分段缓存，`POST /__proxy/cache/clear` 清空。
 
+## 整包回源用量 API（`/__proxy/origin-usage`）
+
+归档换版后，源站可能对代理的单段 `Range` GET 回以整包 `200`（If-Range
+失配）。代理为这类整包回源单独记账，值班员按归档路径查询：
+
+```
+GET /__proxy/origin-usage?path=/files/sample.bin
+```
+
+返回 `pending`（待结算）与 `settled`（最近 20 笔已结算，按时间倒序）两组。
+
+记账规则：
+
+- **每次由单段 Range GET 触发、且完整收到并校验通过的 200 单独记一笔**；
+  同一个读取拿到多份整包时各有独立账目。发起回源时先登记为 `reserved`
+  （可在 `pending` 中看到在途流量），完整收到后转 `received`；非 200、校验
+  失败或出错的回源会被 `abandoned`，不进待结算也不进历史。
+- **共用补段的等待者复用同一份校验通过的整包**：相同 `(路径, ETag, 起, 止)`
+  的在途补段只回源一次，所有等待者挂到同一笔账目，并各自按自己的区间作答。
+- **只有成功返回的 206 GET 正文才计入已用**（HEAD、4xx/5xx 不计）；响应区间
+  记给实际选用的那份整包，同一整包上多个等待者的重叠区间取并集，只算一次。
+- **所有相关读取结束后才结算**实收（`received_bytes`）、已用（`used_bytes`）
+  和未用（`unused_bytes = received - used`），随后代理才照常应答。
+- 每个归档路径的已结算历史保留最近 20 笔；不同路径的账目互相独立。
+  账目保存在独立于分段缓存的内存结构中，清空缓存不会清账。
+
+条目字段：`id`、`path`、`state`（reserved/received/settled/abandoned）、
+`etag`、`trigger_range`（触发整包的 Range）、`received_bytes`、`used_bytes`、
+`unused_bytes`、`usage_intervals`（各等待者作答区间）、`pending_readers`、
+`reserved_at`/`settled_at`。
+
 ## 在 /docs 试读
 
 1. 打开 `http://localhost:8000/docs`，对 `GET /{path}` 填 `path=files/sample.bin`，
@@ -75,12 +106,18 @@ docker compose up --build
 
 ```bash
 ./scripts/dev_server.sh start
-python3 -I scripts/e2e_test.py
+python3 -I scripts/e2e_test.py      # 原有缓存/回源语义回归（42 项断言）
+python3 -I scripts/ledger_demo.py   # 整包回源记账演示与自测（35 项断言）
 ```
 
-覆盖：后缀/开区间、MISS/PARTIAL/HIT、缺段只回源缺口、慢补段期间命中不阻塞、
-换版与回滚、补段中换版的新版重取、持续不一致的可重试 503、坏区间不入缓存、
-400/416、整文件 GET、HEAD、404、并发同区间合并（共 42 项断言）。
+`e2e_test.py` 覆盖：后缀/开区间、MISS/PARTIAL/HIT、缺段只回源缺口、慢补段期间
+命中不阻塞、换版与回滚、补段中换版的新版重取、持续不一致的可重试 503、坏区间
+不入缓存、400/416、整文件 GET、HEAD、404、并发同区间合并。
+
+`ledger_demo.py` 覆盖：换版后并发等待者共用同一整包且重叠区间只算一次、一个读取
+拿到多份整包时各自独立记账且只有选用的一份计已用、待结算（reserved）可在读取
+在途时查询、读取结束后实收/已用/未用才结算、每路径历史只留最近 20 笔、普通
+GET/HEAD、失败读取与坏回包均不记账、缺 path 参数返回 422。
 
 ## 本地开发（无 Docker 时）
 
