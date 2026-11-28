@@ -1,0 +1,30 @@
+services:
+  origin:
+    build: .
+    command: uvicorn app.origin_server:app --host 0.0.0.0 --port 8080
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  proxy:
+    build: .
+    command: uvicorn app.proxy_server:app --host 0.0.0.0 --port 8000
+    environment:
+      UPSTREAM_BASE: http://origin:8080
+      UPSTREAM_TIMEOUT: "30"
+      MAX_VERSIONS_PER_FILE: "5"
+      MAX_CACHE_BYTES: "16777216"
+    ports:
+      - "8000:8000"
+    depends_on:
+      origin:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10

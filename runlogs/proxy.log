@@ -1,0 +1,136 @@
+INFO:     Started server process [690]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+INFO:     127.0.0.1:45360 - "GET /healthz HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45368 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45370 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45378 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45392 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45400 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45406 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45420 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45434 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45444 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45452 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45480 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45466 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45488 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45652 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45662 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45674 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45688 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45700 - "GET /files/sample.bin HTTP/1.1" 502 Bad Gateway
+INFO:     127.0.0.1:45704 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45710 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45716 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45720 - "GET /files/sample.bin HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:45728 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45742 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45750 - "GET /files/sample.bin HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:45764 - "GET /files/sample.bin HTTP/1.1" 400 Bad Request
+Future exception was never retrieved
+future: <Future finished exception=UpstreamError('body length 50 disagrees with Content-Range 7000-7099; refusing to cache')>
+Traceback (most recent call last):
+  File "/workspace/app/proxy_server.py", line 509, in handle_ranged_get
+    fills = await asyncio.gather(*[
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 437, in ensure_segment
+    data = await fetch_range(path, entry.etag, entry.size, start, end)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 413, in fetch_range
+    raise UpstreamError(
+app.proxy_server.UpstreamError: body length 50 disagrees with Content-Range 7000-7099; refusing to cache
+Future exception was never retrieved
+future: <Future finished exception=VersionMismatch('etag wanted "v3-3c82cb536947d86a" got "v999-9b4cfa63b2b2b1fc"')>
+Traceback (most recent call last):
+  File "/workspace/app/proxy_server.py", line 509, in handle_ranged_get
+    fills = await asyncio.gather(*[
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 437, in ensure_segment
+    data = await fetch_range(path, entry.etag, entry.size, start, end)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 394, in fetch_range
+    raise VersionMismatch(etag, got_etag or None)
+app.proxy_server.VersionMismatch: etag wanted "v3-3c82cb536947d86a" got "v999-9b4cfa63b2b2b1fc"
+INFO:     127.0.0.1:45766 - "GET /files/sample.bin HTTP/1.1" 416 Requested Range Not Satisfiable
+INFO:     127.0.0.1:45776 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45792 - "GET /files/sample.bin HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45798 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45810 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45824 - "HEAD /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45832 - "GET /files/nope.bin HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:45842 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:45856 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45864 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45878 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45844 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:45886 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34558 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34560 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34570 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34576 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34580 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:42964 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42970 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:42974 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:42982 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:42990 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:42996 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:43006 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:43022 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43028 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:43044 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43060 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:43046 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:43074 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:43088 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:43104 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:43110 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34250 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34252 - "GET /files/sample.bin HTTP/1.1" 502 Bad Gateway
+INFO:     127.0.0.1:34254 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34264 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34270 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34282 - "GET /files/sample.bin HTTP/1.1" 503 Service Unavailable
+INFO:     127.0.0.1:34292 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34298 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34300 - "GET /files/sample.bin HTTP/1.1" 400 Bad Request
+INFO:     127.0.0.1:34314 - "GET /files/sample.bin HTTP/1.1" 400 Bad Request
+Future exception was never retrieved
+future: <Future finished exception=UpstreamError('body length 50 disagrees with Content-Range 7000-7099; refusing to cache')>
+Traceback (most recent call last):
+  File "/workspace/app/proxy_server.py", line 509, in handle_ranged_get
+    fills = await asyncio.gather(*[
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 437, in ensure_segment
+    data = await fetch_range(path, entry.etag, entry.size, start, end)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 413, in fetch_range
+    raise UpstreamError(
+app.proxy_server.UpstreamError: body length 50 disagrees with Content-Range 7000-7099; refusing to cache
+Future exception was never retrieved
+future: <Future finished exception=VersionMismatch('etag wanted "v3-3c82cb536947d86a" got "v999-9b4cfa63b2b2b1fc"')>
+Traceback (most recent call last):
+  File "/workspace/app/proxy_server.py", line 509, in handle_ranged_get
+    fills = await asyncio.gather(*[
+            ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 437, in ensure_segment
+    data = await fetch_range(path, entry.etag, entry.size, start, end)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/app/proxy_server.py", line 394, in fetch_range
+    raise VersionMismatch(etag, got_etag or None)
+app.proxy_server.VersionMismatch: etag wanted "v3-3c82cb536947d86a" got "v999-9b4cfa63b2b2b1fc"
+INFO:     127.0.0.1:34320 - "GET /files/sample.bin HTTP/1.1" 416 Requested Range Not Satisfiable
+INFO:     127.0.0.1:34324 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34336 - "GET /files/sample.bin HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34346 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34356 - "GET /__proxy/cache HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34372 - "HEAD /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34380 - "GET /files/nope.bin HTTP/1.1" 404 Not Found
+INFO:     127.0.0.1:34392 - "POST /__proxy/cache/clear HTTP/1.1" 200 OK
+INFO:     127.0.0.1:34418 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34424 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34438 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34404 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
+INFO:     127.0.0.1:34452 - "GET /files/sample.bin HTTP/1.1" 206 Partial Content
